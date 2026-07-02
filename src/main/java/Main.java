@@ -64,10 +64,39 @@ public class Main {
                 )
                 .build();
 
+        ChatCompletionTool writeTool = ChatCompletionTool.builder()
+                .type(JsonValue.from("function"))
+                .function(
+                        FunctionDefinition.builder()
+                                .name("Write")
+                                .description("Write content to a file")
+                                .parameters(
+                                        FunctionParameters.builder()
+                                                .putAdditionalProperty("type", JsonValue.from("object"))
+                                                .putAdditionalProperty("properties", JsonValue.from(
+                                                        Map.of(
+                                                                "file_path", Map.of(
+                                                                        "type", "string",
+                                                                        "description", "The path of the file to write to"
+                                                                ),
+                                                                "content", Map.of(
+                                                                        "type", "string",
+                                                                        "description", "The content to write to the file"
+                                                                )
+                                                        )
+                                                ))
+                                                .putAdditionalProperty("required", JsonValue.from(List.of("file_path", "content")))
+                                                .build()
+                                )
+                                .build()
+                )
+                .build();
+
         try {
             ChatCompletionCreateParams.Builder builder = ChatCompletionCreateParams.builder()
                     .model("anthropic/claude-haiku-4.5")
                     .addTool(readTool)
+                    .addTool(writeTool)
                     .addUserMessage(prompt);
 
             ObjectMapper mapper = new ObjectMapper();
@@ -80,14 +109,11 @@ public class Main {
                 }
 
                 ChatCompletionMessage message = response.choices().get(0).message();
-
-                // Record the assistant's turn in the conversation history
                 builder.addMessage(message);
 
                 List<ChatCompletionMessageToolCall> toolCalls = message.toolCalls().orElse(List.of());
 
                 if (toolCalls.isEmpty()) {
-                    // No more tool calls requested -> final answer, print and exit loop
                     System.out.print(message.content().orElse(""));
                     break;
                 }
@@ -98,10 +124,24 @@ public class Main {
                     String result;
 
                     try {
+                        JsonNode argsNode = mapper.readTree(argumentsJson);
+
                         if ("Read".equalsIgnoreCase(functionName)) {
-                            JsonNode argsNode = mapper.readTree(argumentsJson);
                             String filePath = argsNode.get("file_path").asText();
                             result = Files.readString(Path.of(filePath));
+
+                        } else if ("Write".equalsIgnoreCase(functionName)) {
+                            String filePath = argsNode.get("file_path").asText();
+                            String content = argsNode.get("content").asText();
+
+                            Path path = Path.of(filePath);
+                            if (path.getParent() != null) {
+                                Files.createDirectories(path.getParent());
+                            }
+                            Files.writeString(path, content);
+
+                            result = "Successfully wrote to " + filePath;
+
                         } else {
                             result = "Error: unknown tool " + functionName;
                         }
