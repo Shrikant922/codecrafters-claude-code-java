@@ -13,6 +13,8 @@ import com.openai.models.chat.completions.ChatCompletionToolMessageParam;
 import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -92,11 +94,34 @@ public class Main {
                 )
                 .build();
 
+        ChatCompletionTool bashTool = ChatCompletionTool.builder()
+                .type(JsonValue.from("function"))
+                .function(
+                        FunctionDefinition.builder()
+                                .name("Bash")
+                                .description("Execute a shell command")
+                                .parameters(
+                                        FunctionParameters.builder()
+                                                .putAdditionalProperty("type", JsonValue.from("object"))
+                                                .putAdditionalProperty("properties", JsonValue.from(
+                                                        Map.of("command", Map.of(
+                                                                "type", "string",
+                                                                "description", "The command to execute"
+                                                        ))
+                                                ))
+                                                .putAdditionalProperty("required", JsonValue.from(List.of("command")))
+                                                .build()
+                                )
+                                .build()
+                )
+                .build();
+
         try {
             ChatCompletionCreateParams.Builder builder = ChatCompletionCreateParams.builder()
                     .model("anthropic/claude-haiku-4.5")
                     .addTool(readTool)
                     .addTool(writeTool)
+                    .addTool(bashTool)
                     .addUserMessage(prompt);
 
             ObjectMapper mapper = new ObjectMapper();
@@ -142,6 +167,10 @@ public class Main {
 
                             result = "Successfully wrote to " + filePath;
 
+                        } else if ("Bash".equalsIgnoreCase(functionName)) {
+                            String command = argsNode.get("command").asText();
+                            result = executeShellCommand(command);
+
                         } else {
                             result = "Error: unknown tool " + functionName;
                         }
@@ -164,5 +193,34 @@ public class Main {
             System.err.println("Error: " + e.getMessage());
             System.exit(1);
         }
+    }
+
+    private static String executeShellCommand(String command) throws Exception {
+        boolean isWindows = System.getProperty("os.name").toLowerCase().contains("win");
+
+        ProcessBuilder processBuilder;
+        if (isWindows) {
+            processBuilder = new ProcessBuilder("cmd.exe", "/c", command);
+        } else {
+            processBuilder = new ProcessBuilder("sh", "-c", command);
+        }
+
+        // Run in the current working directory (not a temp dir)
+        processBuilder.directory(Path.of(System.getProperty("user.dir")).toFile());
+        processBuilder.redirectErrorStream(true); // merge stdout and stderr
+
+        Process process = processBuilder.start();
+
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                output.append(line).append(System.lineSeparator());
+            }
+        }
+
+        process.waitFor();
+
+        return output.toString();
     }
 }
