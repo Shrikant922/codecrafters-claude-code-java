@@ -6,8 +6,10 @@ import com.openai.core.JsonValue;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionMessage;
+import com.openai.models.chat.completions.ChatCompletionMessageParam;
 import com.openai.models.chat.completions.ChatCompletionMessageToolCall;
 import com.openai.models.chat.completions.ChatCompletionTool;
+import com.openai.models.chat.completions.ChatCompletionToolMessageParam;
 import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
 
@@ -63,39 +65,59 @@ public class Main {
                 .build();
 
         try {
-            ChatCompletion response = client.chat().completions().create(
-                    ChatCompletionCreateParams.builder()
-                            .model("anthropic/claude-haiku-4.5")
-                            .addUserMessage(prompt)
-                            .addTool(readTool)
-                            .build()
-            );
+            ChatCompletionCreateParams.Builder builder = ChatCompletionCreateParams.builder()
+                    .model("anthropic/claude-haiku-4.5")
+                    .addTool(readTool)
+                    .addUserMessage(prompt);
 
-            if (response.choices().isEmpty()) {
-                throw new RuntimeException("no choices in response");
-            }
+            ObjectMapper mapper = new ObjectMapper();
 
-            ChatCompletionMessage message = response.choices().get(0).message();
+            while (true) {
+                ChatCompletion response = client.chat().completions().create(builder.build());
 
-            List<ChatCompletionMessageToolCall> toolCalls = message.toolCalls().orElse(List.of());
-
-            if (!toolCalls.isEmpty()) {
-                ChatCompletionMessageToolCall firstCall = toolCalls.get(0);
-                String functionName = firstCall.function().name();
-                String argumentsJson = firstCall.function().arguments();
-
-                if ("Read".equalsIgnoreCase(functionName)) {
-                    ObjectMapper mapper = new ObjectMapper();
-                    JsonNode argsNode = mapper.readTree(argumentsJson);
-                    String filePath = argsNode.get("file_path").asText();
-
-                    String fileContents = Files.readString(Path.of(filePath));
-                    System.out.print(fileContents);
-                } else {
-                    throw new RuntimeException("Unknown tool: " + functionName);
+                if (response.choices().isEmpty()) {
+                    throw new RuntimeException("no choices in response");
                 }
-            } else {
-                System.out.print(message.content().orElse(""));
+
+                ChatCompletionMessage message = response.choices().get(0).message();
+
+                // Record the assistant's turn in the conversation history
+                builder.addMessage(message);
+
+                List<ChatCompletionMessageToolCall> toolCalls = message.toolCalls().orElse(List.of());
+
+                if (toolCalls.isEmpty()) {
+                    // No more tool calls requested -> final answer, print and exit loop
+                    System.out.print(message.content().orElse(""));
+                    break;
+                }
+
+                for (ChatCompletionMessageToolCall toolCall : toolCalls) {
+                    String functionName = toolCall.function().name();
+                    String argumentsJson = toolCall.function().arguments();
+                    String result;
+
+                    try {
+                        if ("Read".equalsIgnoreCase(functionName)) {
+                            JsonNode argsNode = mapper.readTree(argumentsJson);
+                            String filePath = argsNode.get("file_path").asText();
+                            result = Files.readString(Path.of(filePath));
+                        } else {
+                            result = "Error: unknown tool " + functionName;
+                        }
+                    } catch (Exception e) {
+                        result = "Error executing tool: " + e.getMessage();
+                    }
+
+                    System.err.println("Executed tool " + functionName + " -> " + result.length() + " chars");
+
+                    builder.addMessage(ChatCompletionMessageParam.ofTool(
+                            ChatCompletionToolMessageParam.builder()
+                                    .toolCallId(toolCall.id())
+                                    .content(result)
+                                    .build()
+                    ));
+                }
             }
 
         } catch (Exception e) {
